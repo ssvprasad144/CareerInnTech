@@ -15,7 +15,10 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.http import JsonResponse
 from django.shortcuts import render, redirect
-from django.views.decorators.csrf import csrf_exempt
+from django.utils.crypto import salted_hmac
+from django.core.validators import validate_email
+from django.core.cache import cache
+from django.db import transaction
 from django.views.decorators.http import require_POST
 from openai import OpenAI
 
@@ -171,95 +174,75 @@ def otp_signup_page(request):
 
 
 
+def otp_digest(email, code):
+    return salted_hmac("signup-otp", email + ":" + code, algorithm="sha256").hexdigest()
+
+
+def issue_code(request, email):
+    try:
+        validate_email(email)
+    except ValidationError:
+        messages.error(request, "Enter a valid email address")
+        return redirect("signup")
+    if not cache.add("send:" + otp_digest(email, ""), True, timeout=30):
+        messages.error(request, "Wait 30 seconds before requesting another code")
+        return redirect("signup")
+    request.session.pop("email_verified", None)
+    request.session.pop("verified_until", None)
+    request.session["email"] = email
+    code = generate_otp()
+    SignupOTP.objects.update_or_create(email=email, defaults={"otp": otp_digest(email, code)})
+    send_mail("CareerInnTech verification code", f"Your verification code is {code}. It expires in five minutes.",
+              settings.EMAIL_HOST_USER, [email])
+    return redirect("signup")
+
+
 @require_POST
 def signup_email(request):
-    email = (request.POST.get("email") or "").strip().lower()
-    if not email:
-        messages.error(request, "Email is required")
-        return redirect("signup")
-
-    otp = generate_otp()
-
-    SignupOTP.objects.update_or_create(
-        email=email,
-        defaults={"otp": otp}
-    )
-
-    send_mail(
-        subject="Your CareerInnTech verification code",
-        message=f"""
-    Your CareerInnTech verification code is: {otp}
-    
-    This code will expire in 5 minutes.
-    If you did not request this, please ignore this email.
-    """,
-        from_email=settings.EMAIL_HOST_USER,
-        recipient_list=[email],
-        fail_silently=False,
-)
-
-
-    request.session["email"] = email
-    return redirect("signup")
-
+    return issue_code(request, request.POST.get("email", "").strip().lower())
 
 
 @require_POST
+@transaction.atomic
 def verify_email(request):
-    email = request.session.get("email")
-    otp = (request.POST.get("email_otp") or "").strip()
-
-    record = SignupOTP.objects.filter(email=email, otp=otp).first()
-    otp_valid = bool(
-        record and record.created_at >= timezone.now() - timedelta(minutes=5)
-    )
-
-    if otp_valid:
-        request.session["email_verified"] = True
-        messages.success(request, "Email verified successfully")
-    else:
-        request.session["email_verified"] = False
-        messages.error(request, "Invalid or expired OTP")
-
+    email = request.session.get("email", "")
+    code = request.POST.get("email_otp", "").strip()
+    request.session.pop("email_verified", None)
+    request.session.pop("verified_until", None)
+    record = SignupOTP.objects.select_for_update().filter(email=email).first() if email else None
+    now = timezone.now()
+    if record and record.created_at >= now - timedelta(minutes=5):
+        key = "attempts:" + record.otp
+        cache.add(key, 0, timeout=310)
+        if cache.incr(key) <= 5 and secrets.compare_digest(record.otp, otp_digest(email, code)):
+            record.delete()
+            request.session["email_verified"] = email
+            request.session["verified_until"] = now.timestamp() + 300
+            messages.success(request, "Email verified successfully")
+            return redirect("signup")
+    messages.error(request, "Invalid or expired code")
     return redirect("signup")
-
-
-
 
 
 @require_POST
 def resend_email(request):
-    email = (request.session.get("email") or "").strip().lower()
-    if not email:
-        messages.error(request, "Please enter your email first")
-        return redirect("signup")
-
-    otp = generate_otp()
-
-    SignupOTP.objects.update_or_create(
-        email=email,
-        defaults={"otp": otp}
-    )
-
-    send_mail(
-        "CareerInnTech OTP",
-        f"Your OTP is {otp}",
-        settings.EMAIL_HOST_USER,
-        [email],
-    )
-
-    return redirect("signup")
+    return issue_code(request, request.session.get("email", ""))
 
 
 @require_POST
+@transaction.atomic
 def set_password(request):
-    username = (request.POST.get("username") or "").strip()
-    password = request.POST.get("password") or ""
-    email = (request.session.get("email") or "").strip().lower()
-
-    # Email not verified
-    if not request.session.get("email_verified"):
+    username = request.POST.get("username", "").strip()
+    password = request.POST.get("password", "")
+    email = request.session.get("email", "")
+    if (not email or request.session.get("email_verified") != email
+            or request.session.get("verified_until", 0) <= timezone.now().timestamp()):
         messages.error(request, "Verify email first")
+        return redirect("signup")
+    try:
+        User._meta.get_field("username").clean(username, None)
+    except ValidationError:
+        messages.error(request, "Invalid username")
         return redirect("signup")
 
     # Email already exists
@@ -274,7 +257,7 @@ def set_password(request):
 
     # Enforce Django's configured password policy on the active signup flow.
     try:
-        validate_password(password, user=None)
+        validate_password(password, user=User(username=username,email=email))
     except ValidationError as exc:
         for msg in exc.messages:
             messages.error(request, msg)
@@ -290,6 +273,7 @@ def set_password(request):
     StudentProfile.objects.get_or_create(user=user)
 
     SignupOTP.objects.filter(email=email).delete()
+    request.session.pop("verified_until", None)
     request.session.pop("email", None)
     request.session.pop("email_verified", None)
 
@@ -530,10 +514,11 @@ def support(request):
 def is_profile_complete(user):
     return StudentProfile.objects.filter(user=user).exists()
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+client = OpenAI(api_key=settings.OPENAI_API_KEY) if settings.OPENAI_API_KEY else None
 
-@csrf_exempt
 def openai_ai_chat(request):
+    if client is None:
+        return JsonResponse({"reply":"AI guidance is currently unavailable."}, status=503)
     if request.method != "POST":
         return JsonResponse({"error": "POST request required"}, status=405)
 

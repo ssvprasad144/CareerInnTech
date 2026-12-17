@@ -1,7 +1,7 @@
 from django.shortcuts import render, redirect
 from django.http import JsonResponse, HttpResponse
 from django.shortcuts import get_object_or_404
-from django.views.decorators.csrf import csrf_exempt
+from .access import owned_session, session_post
 from django.views.decorators.http import require_POST
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
@@ -50,7 +50,7 @@ def interview_resume_prep(request):
 def interview_communication(request):
     return render(request, "ai/interview_communication.html")
 
-client = OpenAI(api_key=settings.OPENAI_API_KEY)
+client = OpenAI(api_key=settings.OPENAI_API_KEY) if settings.OPENAI_API_KEY else None
 
 # ---------------- LANDING ----------------
 @login_required
@@ -74,6 +74,10 @@ from core.models import StudentProfile  # or correct app
 @login_required
 @require_POST
 def start_interview(request):
+    if not request.user.is_staff:
+        return JsonResponse({"error":"Staff only"},status=403)
+    if client is None:
+        return JsonResponse({"error":"Interview service unavailable"},status=503)
     interview_type = request.POST.get("interview_type")
     interview_mode = request.POST.get("interview_mode") or "voice"
     interview_difficulty = request.POST.get("difficulty")
@@ -86,6 +90,10 @@ def start_interview(request):
     interviewer_style = request.POST.get("interviewer_style") or "balanced"
     warmup = request.POST.get("warmup") in ["1", "on", "true", True]
 
+    if not interview_type or len(interview_type)>50 or not question_count.isascii() or not question_count.isdigit() or len(question_count)>2 or not 1 <= int(question_count) <= 50:
+        return JsonResponse({"error":"Invalid interview settings"},status=400)
+    for key in ("speech_metrics","face_metrics","transcripts","feedback_data"):
+        request.session.pop(key, None)
     session = InterviewSession.objects.create(
         user=request.user if request.user.is_authenticated else None,
         interview_type=interview_type
@@ -146,7 +154,10 @@ def ai_interview_live(request):
 @login_required
 @require_POST
 def stt_transcribe(request):
+    owned_session(request, request.session.get("interview_session_id"))
     audio = request.FILES.get("audio")
+    if audio and audio.size > 10 * 1024 * 1024:
+        return JsonResponse({"error":"Audio too large"},status=413)
     if not audio:
         return JsonResponse({"error": "No audio"}, status=400)
 
@@ -176,8 +187,9 @@ from .services import generate_feedback
 
 @login_required
 @require_POST
+@session_post
 def finish_interview(request):
-    data = json.loads(request.body)
+    data = request.payload
     session_id = data.get("session_id")
     speech_metrics = data.get("speech_metrics") or {}
     face_metrics = data.get("face_metrics") or {}

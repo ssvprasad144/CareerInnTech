@@ -3,7 +3,7 @@ import os
 
 from django.http import JsonResponse
 from django.conf import settings
-from django.views.decorators.csrf import csrf_exempt
+from .access import session_post
 from django.views.decorators.http import require_POST
 from django.contrib.auth.decorators import login_required
 
@@ -16,17 +16,19 @@ from .services import summarize_answer
 from .interview_utils import INTRO_QUESTIONS, generate_tts
 
 @login_required
-@csrf_exempt
 @require_POST
+@session_post
 def voice_next_question(request):
-    data = json.loads(request.body)
+    data = request.payload
     # Restrict to admin users only
     if not request.user.is_staff:
         return JsonResponse({"error": "You are not authorised"}, status=403)
     session_id = data.get("session_id")
     user_text = data.get("text")
+    if not user_text or len(user_text)>20000:
+        return JsonResponse({"error":"Invalid answer"},status=400)
 
-    session = InterviewSession.objects.get(id=session_id)
+    session = request.interview
 
     intro_text = "Hi, welcome to CareerInnTech mock interview. Please introduce yourself briefly."
     question_count = int(request.session.get("question_count", 10))
@@ -63,22 +65,6 @@ def voice_next_question(request):
     stt_source = data.get("stt_source") if isinstance(data, dict) else None
     try:
         log_api_call("stt_event", model=None, prompt_text=None, response=None, extra={"session_id": session_id, "stt_source": stt_source})
-    except Exception:
-        pass
-
-    # Produce a one-line summary for the answer (cheap) and persist to a summary file
-    try:
-        summary = summarize_answer(user_text)
-        # write to file under BASE_DIR/ai_summaries/session_{id}.json (append)
-        try:
-            base = settings.BASE_DIR
-        except Exception:
-            base = os.getcwd()
-        summaries_dir = os.path.join(base, "ai_summaries")
-        os.makedirs(summaries_dir, exist_ok=True)
-        summary_path = os.path.join(summaries_dir, f"session_{session.id}.jsonl")
-        with open(summary_path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": int(__import__('time').time()), "summary": summary, "text_len": len(user_text)}) + "\n")
     except Exception:
         pass
 
@@ -159,10 +145,10 @@ def voice_next_question(request):
 
 
 @login_required
-@csrf_exempt
 @require_POST
+@session_post
 def voice_hint(request):
-    data = json.loads(request.body)
+    data = request.payload
     session_id = data.get("session_id")
     text = data.get("text")
     # Restrict to admin users only
@@ -170,10 +156,7 @@ def voice_hint(request):
         return JsonResponse({"error": "You are not authorised"}, status=403)
 
     # Fetch the session object
-    try:
-        session = InterviewSession.objects.get(id=session_id)
-    except InterviewSession.DoesNotExist:
-        return JsonResponse({"error": "Session not found"}, status=404)
+    session = request.interview
 
     # If no text provided, use last AI message
     if not text:
@@ -197,50 +180,27 @@ def voice_hint(request):
     })
 
 @login_required
-@csrf_exempt
+@require_POST
+@session_post
 def submit_code(request):
-    import json
-    from .services import evaluate_code
-    if request.method != "POST":
-        return JsonResponse({"error": "POST required"}, status=405)
-    # Restrict to admin users only
     if not request.user.is_staff:
-        return JsonResponse({"error": "You are not authorised"}, status=403)
-    try:
-        data = json.loads(request.body)
-        session_id = data.get("session_id")
-        question_index = data.get("question_index")
-        code = data.get("code")
-        # TODO: Validate session/question
-        result = evaluate_code(session_id, question_index, code)
-        return JsonResponse({"message": result.get("message", "Code received."), "followup": result.get("followup")})
-    except Exception as e:
-        return JsonResponse({"error": str(e)}, status=400)
-
-    if not text:
-        last_ai = session.messages.filter(sender="ai").order_by("id").last()
-        text = last_ai.message if last_ai else ""
-
-    context = {
-        "role": request.session.get("interview_role"),
-        "stack": request.session.get("interview_stack", [])
-    }
-    hint = generate_hint(text or "", context)
-
-    return JsonResponse({
-        "text": hint,
-        "phase": "hint"
-    })
+        return JsonResponse({"error": "Staff only"}, status=403)
+    code = request.payload.get("code")
+    if not isinstance(code, str) or not code.strip() or len(code) > 20000:
+        return JsonResponse({"error": "Provide 1 to 20000 characters"}, status=400)
+    # Record as text only. Never execute candidate code.
+    InterviewMessage.objects.create(session=request.interview, sender="user", message=code)
+    return JsonResponse({"message": "Code saved to interview."})
 
 
 @login_required
-@csrf_exempt
 @require_POST
+@session_post
 def voice_skip_question(request):
-    data = json.loads(request.body)
+    data = request.payload
     session_id = data.get("session_id")
 
-    session = InterviewSession.objects.get(id=session_id)
+    session = request.interview
     # Restrict to admin users only
     if not request.user.is_staff:
         return JsonResponse({"error": "You are not authorised"}, status=403)
