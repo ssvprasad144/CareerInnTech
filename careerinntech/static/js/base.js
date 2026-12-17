@@ -29,22 +29,22 @@ async function sendMessage() {
     const msg = input.value.trim();
     if (!msg) return;
 
-    addUserMessage(msg);
+    appendChatLine(msg, "user");
     input.value = "";
 
     // Use career guidance AI endpoint (core.openai_ai_chat)
     const res = await fetch("/api/ai-chat/", {
         method: "POST",
         headers: {
-            "X-CSRFToken": getCSRFToken(),
+            "X-CSRFToken": document.querySelector('[name="csrfmiddlewaretoken"]')?.value || '',
             "Content-Type": "application/json"
         },
         body: JSON.stringify({ message: msg })
     });
 
     const data = await res.json();
-    if (data.reply) addBotMessage(data.reply);
-    else addBotMessage("⚠️ AI error");
+    if (data.reply) appendChatLine(data.reply, "bot");
+    else appendChatLine("AI service unavailable", "bot");
 }
 
 function startAIChat() {
@@ -56,4 +56,11 @@ function startAIChat() {
 function openAIBotPage() {
     // Open the career guidance AI chat page (not the mock interview)
     window.location.href = "/ai-chat/";
+}
+
+function appendChatLine(message, role) {
+    const line = document.createElement("p");
+    line.className = role;
+    line.textContent = message;
+    document.getElementById("chatMessages").appendChild(line);
 }

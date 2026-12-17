@@ -150,9 +150,9 @@ class UserContextMemory(models.Model):
 
 
 class SignupOTP(models.Model):
-    email = models.EmailField(blank=True, null=True)
-    otp = models.CharField(max_length=6)
-    created_at = models.DateTimeField(auto_now_add=True)
+    email = models.EmailField(unique=True)
+    otp = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now=True)
 
 from django.db.models.signals import post_save
 from django.dispatch import receiver

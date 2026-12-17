@@ -5,7 +5,7 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import render
-from django.views.decorators.csrf import csrf_exempt
+from django.conf import settings
 from openai import OpenAI
 
 # import hardcoded data
@@ -91,7 +91,6 @@ def cse_branch(request):
     return render(request, "colleges/branches/cse.html", {
         "video": video
     })
-@csrf_exempt
 def ai_chat(request):
     if request.method != "POST":
         return JsonResponse({"reply": "Invalid request"}, status=400)
@@ -174,10 +173,11 @@ Rules:
             "reply": f"AI error: {str(e)}"
         })
 
-client = OpenAI()
+client = OpenAI(api_key=settings.OPENAI_API_KEY) if settings.OPENAI_API_KEY else None
 
-@csrf_exempt
 def translate_bulk(request):
+    if client is None:
+        return JsonResponse({"translations":[]},status=503)
     if request.method != "POST":
         return JsonResponse({"translations": []})
 

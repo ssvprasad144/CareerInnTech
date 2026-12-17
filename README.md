@@ -57,8 +57,11 @@ venv\Scripts\activate
 # macOS/Linux
 source venv/bin/activate
 
+cd careerinntech
+export DEBUG=True  # local development only
 pip install -r requirements.txt
 python manage.py migrate
+python manage.py createsuperuser
 python manage.py runserver
 ```
 
@@ -86,3 +89,7 @@ CareerInnTech/
 Full-Stack Developer · AI Integration · Backend Engineering
 
 GitHub: https://github.com/ssvprasad144
+
+
+## Deployment checklist
+Set SECRET_KEY and keep DEBUG off. Use a shared Django cache for OTP limits across workers. Configure email delivery. Before migrating an existing database, back it up and reconcile any manually created AI or SignupOTP tables with the new migrations. The OTP digest requires 64 characters. Staff interviews require OPENAI_API_KEY. On Windows PowerShell use $env:DEBUG="True" for local development.

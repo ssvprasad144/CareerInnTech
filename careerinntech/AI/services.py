@@ -8,7 +8,7 @@ from .telemetry import log_api_call
 # =========================
 # OpenAI Client
 # =========================
-client = OpenAI(api_key=settings.OPENAI_API_KEY)
+client = OpenAI(api_key=settings.OPENAI_API_KEY) if settings.OPENAI_API_KEY else None
 logger = logging.getLogger(__name__)
 
 # =========================

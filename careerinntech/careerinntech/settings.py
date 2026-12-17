@@ -9,7 +9,6 @@ import dj_database_url
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-print("OPENAI KEY LOADED:", bool(os.getenv("OPENAI_API_KEY")))
 
 # ================= DEBUG =================
 
@@ -34,7 +33,7 @@ SECURE_REFERRER_POLICY = "same-origin"
 
 if not DEBUG:
     # Production must provide a real secret key.
-    if SECRET_KEY.startswith("django-insecure-"):
+    if not SECRET_KEY.strip() or SECRET_KEY.startswith("django-insecure-"):
         raise RuntimeError("SECRET_KEY must be set in production")
     SECURE_SSL_REDIRECT = True
     SECURE_HSTS_SECONDS = 31536000
@@ -44,11 +43,6 @@ if not DEBUG:
 # ================= OPENAI =================
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-if not OPENAI_API_KEY:
-    print("❌ OPENAI_API_KEY NOT FOUND")
-else:
-    print("✅ OPENAI_API_KEY LOADED")
-
 # ================= AZURE SPEECH =================
 
 AZURE_SPEECH_KEY = os.getenv("AZURE_SPEECH_KEY")
@@ -210,10 +204,9 @@ AUTHENTICATION_BACKENDS = [
     "allauth.account.auth_backends.AuthenticationBackend",
 ]
 
-ACCOUNT_EMAIL_VERIFICATION = "none"
-ACCOUNT_AUTHENTICATION_METHOD = "username"
-ACCOUNT_EMAIL_REQUIRED = True
-ACCOUNT_SIGNUP_FIELDS = ["email", "username"]
+ACCOUNT_EMAIL_VERIFICATION = "mandatory"
+ACCOUNT_LOGIN_METHODS = {"username"}
+ACCOUNT_SIGNUP_FIELDS = ["email*", "username*", "password1*", "password2*"]
 
 # Social account provider settings (Google)
 # SOCIALACCOUNT_PROVIDERS kept for reference; social login currently disabled
@@ -229,10 +222,11 @@ STATICFILES_DIRS = [
 
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
-if DEBUG:
-    STATICFILES_STORAGE = "django.contrib.staticfiles.storage.StaticFilesStorage"
-else:
-    STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+                    if DEBUG else "whitenoise.storage.CompressedStaticFilesStorage"},
+}
 
 # ================= MEDIA =================
 
